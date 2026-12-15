@@ -12,19 +12,23 @@
     <aside id="sidebar">
       <header class="side-head">
         <a class="brand" href="/" data-link>md-pad</a>
-        <button id="new-note" class="primary" type="button">+ Nouvelle note</button>
+        <span class="side-head-actions">
+          <button id="edit-key" class="icon" type="button" title="Entrer la clé d’édition" aria-label="Entrer la clé d’édition">🔒</button>
+          <button id="new-note" class="primary" type="button">+ Nouvelle note</button>
+        </span>
       </header>
       <input id="search" type="search" placeholder="Rechercher…" aria-label="Rechercher dans les notes" autocomplete="off" />
       <p id="list-status" class="muted" role="status"></p>
       <ul id="note-list"></ul>
-      <p class="side-foot muted">Espace public : tout visiteur peut lire, modifier et supprimer ces notes.</p>
+      <p class="side-foot muted">Lecture publique par lien. Lister et modifier demande la clé d’édition (🔒).</p>
     </aside>
 
     <main id="main">
       <section id="welcome">
         <h1>md-pad</h1>
-        <p>Des notes Markdown, publiques, sans compte.</p>
+        <p>Des notes Markdown, partagées par lien.</p>
         <p class="muted">Choisissez une note dans la liste ou créez-en une.</p>
+        <p class="muted locked-hint">Entrez la clé d’édition (🔒) pour lister et créer des notes.</p>
         <button id="new-note-2" class="primary" type="button">+ Nouvelle note</button>
       </section>
 

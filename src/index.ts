@@ -1,8 +1,11 @@
+import { bearerToken, isAuthorized } from "./auth";
 import { isValidId, newId, parseNoteInput, rawFileName } from "./notes";
 
 interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  /** Edit key: listing, search and all writes require it. Unset = pad is read-only. */
+  EDIT_TOKEN?: string;
 }
 
 interface NoteRow {
@@ -29,6 +32,18 @@ function json(data: unknown, status = 200): Response {
 
 function error(status: number, message: string, extra: Record<string, unknown> = {}): Response {
   return json({ error: message, ...extra }, status);
+}
+
+function unauthorized(): Response {
+  return new Response(JSON.stringify({ error: "Clé d’édition requise." }), {
+    status: 401,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "www-authenticate": 'Bearer realm="md-pad"',
+      "cache-control": "no-store",
+      "x-robots-tag": "noindex",
+    },
+  });
 }
 
 function toNote(row: NoteRow) {
@@ -147,10 +162,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   const parts = url.pathname.split("/").filter(Boolean); // ["api", "notes", id?, "raw"?]
   if (parts[1] !== "notes" || parts.length > 4) return error(404, "Route inconnue.");
   const method = request.method;
+  // Reads of a single note are public (the link is the capability). Listing and
+  // search expose every id and all content, and writes change data, so both need
+  // the edit key.
+  const authed = () => isAuthorized(bearerToken(request.headers.get("authorization")), env.EDIT_TOKEN);
 
   if (parts.length === 2) {
-    if (method === "GET") return listNotes(env, url);
-    if (method === "POST") return createNote(env, request);
+    if (method === "GET") return (await authed()) ? listNotes(env, url) : unauthorized();
+    if (method === "POST") return (await authed()) ? createNote(env, request) : unauthorized();
     return error(405, "Méthode non autorisée.");
   }
 
@@ -160,15 +179,15 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (parts.length === 4) {
     if (parts[3] !== "raw") return error(404, "Route inconnue.");
     if (method !== "GET") return error(405, "Méthode non autorisée.");
-    return rawNote(env, id, url.searchParams.has("download"));
+    return rawNote(env, id, url.searchParams.has("download")); // public: read by link
   }
 
   if (method === "GET") {
-    const note = await getNote(env, id);
+    const note = await getNote(env, id); // public: read by link
     return note ? json({ note: toNote(note) }) : error(404, "Note introuvable.");
   }
-  if (method === "PUT") return updateNote(env, id, request);
-  if (method === "DELETE") return deleteNote(env, id);
+  if (method === "PUT") return (await authed()) ? updateNote(env, id, request) : unauthorized();
+  if (method === "DELETE") return (await authed()) ? deleteNote(env, id) : unauthorized();
   return error(405, "Méthode non autorisée.");
 }
 

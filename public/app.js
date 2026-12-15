@@ -19,6 +19,7 @@ const el = {
   conflictActions: $("conflict-actions"),
   raw: $("raw-link"),
   download: $("download-link"),
+  keyBtn: $("edit-key"),
 };
 
 const SAVE_DELAY_MS = 800;
@@ -32,13 +33,67 @@ let saving = false;
 let blocked = false; // a conflict is waiting for the user's choice
 let routeToken = 0;
 
+// ---------- Edit key ----------
+// Reading a note by its link is open to everyone; listing, search and every write
+// need the edit key (the server's EDIT_TOKEN). We keep it in localStorage and send
+// it as a bearer token.
+
+const KEY_STORAGE = "md-pad:key";
+let editKey = "";
+try {
+  editKey = localStorage.getItem(KEY_STORAGE) ?? "";
+} catch {
+  /* storage unavailable */
+}
+
+const canEdit = () => Boolean(editKey);
+
+function applyEditable() {
+  document.body.classList.toggle("can-edit", canEdit());
+  el.editor.readOnly = !canEdit();
+  if (el.keyBtn) {
+    el.keyBtn.textContent = canEdit() ? "🔓" : "🔒";
+    const label = canEdit() ? "Changer ou retirer la clé d’édition" : "Entrer la clé d’édition";
+    el.keyBtn.title = label;
+    el.keyBtn.setAttribute("aria-label", label);
+  }
+}
+
+function setKey(value) {
+  editKey = (value ?? "").trim();
+  try {
+    if (editKey) localStorage.setItem(KEY_STORAGE, editKey);
+    else localStorage.removeItem(KEY_STORAGE);
+  } catch {
+    /* storage unavailable */
+  }
+  applyEditable();
+}
+
+/** Ask for the key. Returns true once a non-empty key is set. */
+function promptForKey(message = "Clé d’édition :") {
+  const entered = prompt(message, "");
+  if (entered === null) return false;
+  setKey(entered);
+  return canEdit();
+}
+
+/** Ensure a key is present before a write; prompt if missing. False if the user cancels. */
+const ensureKey = (message) => canEdit() || promptForKey(message);
+
+/** After a 401 the key we sent is rejected: drop it and ask again. True to retry. */
+function keyRejected() {
+  setKey("");
+  return promptForKey("Clé d’édition requise ou invalide. Entrez-la :");
+}
+
 // ---------- API ----------
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    ...options,
-    headers: options.body ? { "content-type": "application/json" } : undefined,
-  });
+  const headers = { ...(options.headers ?? {}) };
+  if (options.body) headers["content-type"] = "application/json";
+  if (editKey) headers["authorization"] = `Bearer ${editKey}`;
+  const res = await fetch(path, { ...options, headers });
   let data = null;
   try {
     data = await res.json();
@@ -113,7 +168,15 @@ function renderList() {
 
 async function loadList() {
   const q = el.search.value.trim();
-  const { ok, data } = await api(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`).catch(() => ({ ok: false }));
+  const { ok, status, data } = await api(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`).catch(() => ({ ok: false, status: 0 }));
+  if (status === 401) {
+    notes = [];
+    renderList();
+    el.listStatus.textContent = canEdit()
+      ? "Clé d’édition invalide."
+      : "🔒 Entrez la clé d’édition pour lister vos notes.";
+    return;
+  }
   if (!ok) {
     el.listStatus.textContent = "Impossible de charger la liste.";
     return;
@@ -180,28 +243,35 @@ function openNote(note) {
 }
 
 async function createNote(content = "") {
+  if (!ensureKey("Entrez la clé d’édition pour créer une note :")) return;
   await flush();
-  const { ok, data } = await api("/api/notes", { method: "POST", body: JSON.stringify({ content }) }).catch(() => ({ ok: false }));
-  if (!ok) {
-    alert(data?.error ?? "Création impossible. Vérifiez la connexion.");
+  const post = () =>
+    api("/api/notes", { method: "POST", body: JSON.stringify({ content }) }).catch(() => ({ ok: false, status: 0, data: null }));
+  let res = await post();
+  if (res.status === 401 && keyRejected()) res = await post();
+  if (!res.ok) {
+    alert(res.data?.error ?? (res.status === 401 ? "Clé d’édition requise." : "Création impossible. Vérifiez la connexion."));
     return;
   }
-  history.pushState(null, "", `/n/${data.note.id}`);
-  openNote(data.note);
+  history.pushState(null, "", `/n/${res.data.note.id}`);
+  openNote(res.data.note);
   setMode(narrow.matches || el.panes.dataset.mode === "view" ? "edit" : el.panes.dataset.mode);
   el.editor.focus();
   loadList();
 }
 
 async function removeNote(id, title) {
+  if (!ensureKey("Entrez la clé d’édition pour supprimer :")) return;
   if (!confirm(`Supprimer définitivement « ${title} » ?`)) return;
   if (current?.id === id) {
     clearTimeout(saveTimer);
     current = null;
   }
-  const { status } = await api(`/api/notes/${id}`, { method: "DELETE" }).catch(() => ({ status: 0 }));
-  if (status !== 200 && status !== 404) {
-    alert("Suppression impossible. Vérifiez la connexion.");
+  const del = () => api(`/api/notes/${id}`, { method: "DELETE" }).catch(() => ({ status: 0 }));
+  let res = await del();
+  if (res.status === 401 && keyRejected()) res = await del();
+  if (res.status !== 200 && res.status !== 404) {
+    alert(res.status === 401 ? "Clé d’édition requise." : "Suppression impossible. Vérifiez la connexion.");
     return;
   }
   if (location.pathname === `/n/${id}`) {
@@ -213,7 +283,7 @@ async function removeNote(id, title) {
 
 function scheduleSave() {
   clearTimeout(saveTimer);
-  if (!current || blocked) return;
+  if (!current || blocked || !canEdit()) return;
   el.status.textContent = "Modifications non enregistrées…";
   saveTimer = setTimeout(save, SAVE_DELAY_MS);
 }
@@ -234,6 +304,12 @@ async function save({ force = false } = {}) {
   saving = false;
   if (current !== note) return; // the user moved to another note meanwhile
 
+  if (res.status === 401) {
+    // The key was cleared or rejected mid-session. Ask again; retry on the next tick.
+    if (keyRejected()) scheduleSave();
+    else el.status.textContent = "Clé d’édition requise";
+    return;
+  }
   if (res.status === 200) {
     note.updatedAt = res.data.note.updatedAt;
     note.saved = content;
@@ -326,6 +402,16 @@ for (const b of document.querySelectorAll(".modes button")) {
   b.addEventListener("click", () => setMode(b.dataset.mode));
 }
 
+el.keyBtn?.addEventListener("click", () => {
+  if (canEdit()) {
+    const entered = prompt("Clé d’édition (laissez vide pour vous déconnecter) :", "");
+    if (entered !== null) setKey(entered);
+  } else {
+    promptForKey("Entrez la clé d’édition :");
+  }
+  loadList();
+});
+
 let previewTimer = 0;
 el.editor.addEventListener("input", () => {
   el.title.textContent = titleOf(el.editor.value);
@@ -355,11 +441,12 @@ el.search.addEventListener("input", () => {
 
 // Leaving the page with unsaved text: send it without waiting for the answer.
 window.addEventListener("pagehide", () => {
-  if (!current || blocked || el.editor.value === current.saved) return;
+  if (!current || blocked || !canEdit() || el.editor.value === current.saved) return;
+  const headers = { "content-type": "application/json", authorization: `Bearer ${editKey}` };
   fetch(`/api/notes/${current.id}`, {
     method: "PUT",
     keepalive: true,
-    headers: { "content-type": "application/json" },
+    headers,
     body: JSON.stringify({ content: el.editor.value, baseUpdatedAt: current.updatedAt }),
   }).catch(() => {});
 });
@@ -376,5 +463,6 @@ try {
   /* storage unavailable */
 }
 setMode(["edit", "split", "view"].includes(savedMode) ? savedMode : "split");
+applyEditable();
 loadList();
 route();
