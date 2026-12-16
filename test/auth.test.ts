@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bearerToken, constantTimeEqual, isAuthorized } from "../src/auth";
+import { bearerToken, canEdit, constantTimeEqual, isAuthorized } from "../src/auth";
 
 describe("bearerToken", () => {
   it("extracts the token from a Bearer header", () => {
@@ -59,5 +59,26 @@ describe("isAuthorized", () => {
     // even a client that sends the empty string must not slip through
     expect(await isAuthorized("", "")).toBe(false);
     expect(await isAuthorized(null, undefined)).toBe(false);
+  });
+});
+
+describe("canEdit", () => {
+  const secret = "s3cret-edit-token";
+
+  it("is public when no secret is configured — anyone may edit", async () => {
+    expect(await canEdit(null, undefined)).toBe(true);
+    expect(await canEdit("anything", undefined)).toBe(true);
+    expect(await canEdit(null, "")).toBe(true);
+    expect(await canEdit("anything", "")).toBe(true);
+  });
+
+  it("requires the exact key once a secret is configured", async () => {
+    expect(await canEdit(secret, secret)).toBe(true);
+  });
+
+  it("rejects a wrong or missing key when a secret is configured", async () => {
+    expect(await canEdit("wrong", secret)).toBe(false);
+    expect(await canEdit(null, secret)).toBe(false);
+    expect(await canEdit("s3cret", secret)).toBe(false);
   });
 });

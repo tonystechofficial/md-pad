@@ -1,10 +1,14 @@
-import { bearerToken, isAuthorized } from "./auth";
+import { bearerToken, canEdit } from "./auth";
 import { isValidId, newId, parseNoteInput, rawFileName } from "./notes";
 
 interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
-  /** Edit key: listing, search and all writes require it. Unset = pad is read-only. */
+  /**
+   * Edit key. Unset or empty = the pad is public and anyone may edit. Set =
+   * listing, search and all writes require this key; reading a note by its link
+   * stays public either way.
+   */
   EDIT_TOKEN?: string;
 }
 
@@ -163,13 +167,13 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (parts[1] !== "notes" || parts.length > 4) return error(404, "Route inconnue.");
   const method = request.method;
   // Reads of a single note are public (the link is the capability). Listing and
-  // search expose every id and all content, and writes change data, so both need
-  // the edit key.
-  const authed = () => isAuthorized(bearerToken(request.headers.get("authorization")), env.EDIT_TOKEN);
+  // search expose every id and all content, and writes change data, so both go
+  // through canEdit: open when no key is configured, key-gated once one is.
+  const mayEdit = () => canEdit(bearerToken(request.headers.get("authorization")), env.EDIT_TOKEN);
 
   if (parts.length === 2) {
-    if (method === "GET") return (await authed()) ? listNotes(env, url) : unauthorized();
-    if (method === "POST") return (await authed()) ? createNote(env, request) : unauthorized();
+    if (method === "GET") return (await mayEdit()) ? listNotes(env, url) : unauthorized();
+    if (method === "POST") return (await mayEdit()) ? createNote(env, request) : unauthorized();
     return error(405, "Méthode non autorisée.");
   }
 
@@ -186,8 +190,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const note = await getNote(env, id); // public: read by link
     return note ? json({ note: toNote(note) }) : error(404, "Note introuvable.");
   }
-  if (method === "PUT") return (await authed()) ? updateNote(env, id, request) : unauthorized();
-  if (method === "DELETE") return (await authed()) ? deleteNote(env, id) : unauthorized();
+  if (method === "PUT") return (await mayEdit()) ? updateNote(env, id, request) : unauthorized();
+  if (method === "DELETE") return (await mayEdit()) ? deleteNote(env, id) : unauthorized();
   return error(405, "Méthode non autorisée.");
 }
 

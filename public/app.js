@@ -34,9 +34,11 @@ let blocked = false; // a conflict is waiting for the user's choice
 let routeToken = 0;
 
 // ---------- Edit key ----------
-// Reading a note by its link is open to everyone; listing, search and every write
-// need the edit key (the server's EDIT_TOKEN). We keep it in localStorage and send
-// it as a bearer token.
+// md-pad is public by default: with no edit key set, anyone can list and write.
+// If the owner locks the pad (sets the server's EDIT_TOKEN), listing and writing
+// need that key. `editable` tracks what the server currently allows, read off the
+// list response (200 ⇒ editable, 401 ⇒ locked). Any key the user enters is kept in
+// localStorage and sent as a bearer token.
 
 const KEY_STORAGE = "md-pad:key";
 let editKey = "";
@@ -46,14 +48,18 @@ try {
   /* storage unavailable */
 }
 
-const canEdit = () => Boolean(editKey);
+let editable = true; // optimistic; loadList() corrects it from the server
+const hasKey = () => Boolean(editKey);
 
 function applyEditable() {
-  document.body.classList.toggle("can-edit", canEdit());
-  el.editor.readOnly = !canEdit();
+  document.body.classList.toggle("can-edit", editable);
+  el.editor.readOnly = !editable;
   if (el.keyBtn) {
-    el.keyBtn.textContent = canEdit() ? "🔓" : "🔒";
-    const label = canEdit() ? "Changer ou retirer la clé d’édition" : "Entrer la clé d’édition";
+    // The lock button only matters when the pad is locked, or when a key is held
+    // (to change or drop it). On an open pad with no key it would just confuse.
+    el.keyBtn.hidden = editable && !hasKey();
+    el.keyBtn.textContent = editable ? "🔓" : "🔒";
+    const label = hasKey() ? "Changer ou retirer la clé d’édition" : "Entrer la clé d’édition";
     el.keyBtn.title = label;
     el.keyBtn.setAttribute("aria-label", label);
   }
@@ -75,13 +81,13 @@ function promptForKey(message = "Clé d’édition :") {
   const entered = prompt(message, "");
   if (entered === null) return false;
   setKey(entered);
-  return canEdit();
+  return hasKey();
 }
 
-/** Ensure a key is present before a write; prompt if missing. False if the user cancels. */
-const ensureKey = (message) => canEdit() || promptForKey(message);
+/** On a locked pad, make sure we have a key before a write; prompt if not. False if the user cancels. */
+const ensureKey = (message) => editable || promptForKey(message);
 
-/** After a 401 the key we sent is rejected: drop it and ask again. True to retry. */
+/** After a 401 (key rejected, or the pad was just locked): drop the key and ask again. True to retry. */
 function keyRejected() {
   setKey("");
   return promptForKey("Clé d’édition requise ou invalide. Entrez-la :");
@@ -170,17 +176,21 @@ async function loadList() {
   const q = el.search.value.trim();
   const { ok, status, data } = await api(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`).catch(() => ({ ok: false, status: 0 }));
   if (status === 401) {
+    editable = false;
+    applyEditable();
     notes = [];
     renderList();
-    el.listStatus.textContent = canEdit()
+    el.listStatus.textContent = hasKey()
       ? "Clé d’édition invalide."
-      : "🔒 Entrez la clé d’édition pour lister vos notes.";
+      : "🔒 Pad verrouillé. Entrez la clé d’édition pour lister et modifier les notes.";
     return;
   }
   if (!ok) {
     el.listStatus.textContent = "Impossible de charger la liste.";
     return;
   }
+  editable = true;
+  applyEditable();
   if (q !== el.search.value.trim()) return; // a newer search is on its way
   notes = data.notes;
   renderList();
@@ -253,6 +263,8 @@ async function createNote(content = "") {
     alert(res.data?.error ?? (res.status === 401 ? "Clé d’édition requise." : "Création impossible. Vérifiez la connexion."));
     return;
   }
+  editable = true; // the server accepted the write
+  applyEditable();
   history.pushState(null, "", `/n/${res.data.note.id}`);
   openNote(res.data.note);
   setMode(narrow.matches || el.panes.dataset.mode === "view" ? "edit" : el.panes.dataset.mode);
@@ -283,7 +295,7 @@ async function removeNote(id, title) {
 
 function scheduleSave() {
   clearTimeout(saveTimer);
-  if (!current || blocked || !canEdit()) return;
+  if (!current || blocked || !editable) return;
   el.status.textContent = "Modifications non enregistrées…";
   saveTimer = setTimeout(save, SAVE_DELAY_MS);
 }
@@ -403,7 +415,7 @@ for (const b of document.querySelectorAll(".modes button")) {
 }
 
 el.keyBtn?.addEventListener("click", () => {
-  if (canEdit()) {
+  if (hasKey()) {
     const entered = prompt("Clé d’édition (laissez vide pour vous déconnecter) :", "");
     if (entered !== null) setKey(entered);
   } else {
@@ -441,8 +453,9 @@ el.search.addEventListener("input", () => {
 
 // Leaving the page with unsaved text: send it without waiting for the answer.
 window.addEventListener("pagehide", () => {
-  if (!current || blocked || !canEdit() || el.editor.value === current.saved) return;
-  const headers = { "content-type": "application/json", authorization: `Bearer ${editKey}` };
+  if (!current || blocked || !editable || el.editor.value === current.saved) return;
+  const headers = { "content-type": "application/json" };
+  if (editKey) headers.authorization = `Bearer ${editKey}`;
   fetch(`/api/notes/${current.id}`, {
     method: "PUT",
     keepalive: true,

@@ -64,8 +64,9 @@ button:hover, .button:hover { border-color: var(--accent); }
 .danger { color: var(--danger); }
 .icon { padding: 0 10px; }
 
-/* Reads are open; listing and writing need the edit key. Hide the edit-only
-   controls until a key is set, and show the locked hint only to visitors. */
+/* Public by default: when the pad is editable (.can-edit) everyone sees the write
+   controls. When it is locked (no matching key), hide those controls, hide the
+   "open" copy, and show the locked hint instead. */
 .side-head-actions { display: inline-flex; align-items: center; gap: 8px; }
 body:not(.can-edit) #new-note,
 body:not(.can-edit) #new-note-2,
@@ -73,6 +74,7 @@ body:not(.can-edit) #delete-note,
 body:not(.can-edit) #note-list .del { display: none !important; }
 .locked-hint { display: none; }
 body:not(.can-edit) .locked-hint { display: block; }
+body:not(.can-edit) .when-open { display: none; }
 
 /* Sidebar */
 #sidebar {

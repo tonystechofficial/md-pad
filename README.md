@@ -2,9 +2,9 @@
 
 A Markdown pad, in the spirit of HedgeDoc, running on the Cloudflare free plan: one Worker,
 its static assets, and one D1 database. Reading a note is open to anyone with its link, so
-notes stay shareable with no account. Listing, searching and every change (create, edit,
-delete) require a single **edit key** (the `EDIT_TOKEN` secret), so the pad is yours to write
-and the world's to read.
+notes stay shareable with no account. The pad is **public by default** — anyone can create,
+edit and delete. Set a single **edit key** (the `EDIT_TOKEN` secret) to lock it: then listing
+and every change need that key, while reading by link stays open.
 
 ## Features
 
@@ -31,33 +31,41 @@ bun run migrate:local
 bun run dev
 ```
 
-Put your local edit key in `.dev.vars` (gitignored) so the dev server lets you write:
+By default the dev server is open — create and edit with no key. To try the locked mode, put
+an edit key in `.dev.vars` (gitignored):
 
 ```
 EDIT_TOKEN="dev-edit-token"
 ```
 
-Enter that key in the app with the 🔒 button. Without a key you get the read-only view.
+Then enter that key in the app with the 🔒 button.
 
 ## Deploy on your own account
 
-Create the database, put its id in `wrangler.jsonc`, set the edit-key secret, then migrate
-and deploy:
+Create the database, put its id in `wrangler.jsonc`, then migrate and deploy:
 
 ```bash
 bunx wrangler d1 create md-pad
-bunx wrangler secret put EDIT_TOKEN   # pick a long random string
 bun run migrate:remote
 bun run deploy
 ```
 
-`EDIT_TOKEN` is a Worker secret — never commit it. Until it is set, the pad is read-only
-(it fails closed: no secret means no one can list or write).
+The pad ships **public** — anyone can edit. To lock it to yourself, set the edit key (no
+redeploy needed); to reopen it to everyone, remove the key:
+
+```bash
+bunx wrangler secret put EDIT_TOKEN      # lock: pick a long random string
+bunx wrangler secret delete EDIT_TOKEN   # reopen to everyone
+```
+
+`EDIT_TOKEN` is a Worker secret — never commit it.
 
 ## Limits to know
 
 - Reads are public and unauthenticated: anyone with a note's link can read it and its `.md`.
   Don't store anything you wouldn't put behind a shareable link.
-- Writing, listing and search need the edit key; it is a single shared secret, not per-user
-  accounts.
-- No rate limiting on reads. Notes are capped at 500 KB.
+- When the pad is open (no edit key set), anyone who can reach it can list, edit and delete
+  every note — that is the default. Set `EDIT_TOKEN` to lock writing and listing to holders
+  of the key.
+- The edit key is a single shared secret, not per-user accounts.
+- No rate limiting. Notes are capped at 500 KB.
